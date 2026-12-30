@@ -6,6 +6,7 @@ import (
 	"errors"
 	"fmt"
 	"path/filepath"
+	"strings"
 
 	"github.com/go-git/go-git/v6"
 	"github.com/go-git/go-git/v6/config"
@@ -112,9 +113,18 @@ func (m *Importer) handleLFSPush(
 		return nil
 	}
 
-	output, err := command.RunGitCommandWithAuth(ctx, gitPath,
-		command.Credentials{Username: "git-importer", Password: m.HarnessToken},
-		"lfs", "push", "--all", remoteName, repo.DefaultBranch)
+	// Pin the LFS endpoint to the Harness repository. Otherwise git-lfs resolves it from the
+	// repository's own configuration, including a .lfsconfig committed by a repository contributor.
+	lfsURL := lfsEndpoint(repo.GitURL)
+	args := []string{
+		"-c", "lfs.url=" + lfsURL,
+		"-c", "lfs.pushurl=" + lfsURL,
+		"-c", fmt.Sprintf("remote.%s.lfsurl=%s", remoteName, lfsURL),
+		"-c", fmt.Sprintf("remote.%s.lfspushurl=%s", remoteName, lfsURL),
+		"lfs", "push", "--all", remoteName, repo.DefaultBranch,
+	}
+
+	output, err := command.RunGitCommandWithAuth(ctx, gitPath, newCredentials(m.HarnessToken, repo.GitURL), args...)
 	if err != nil {
 		tracer.LogError(common.ErrGitLFSPush, err, string(output))
 		return fmt.Errorf("failed to push LFS objects to %q: %w", repo.GitURL, err)
@@ -123,9 +133,22 @@ func (m *Importer) handleLFSPush(
 	return nil
 }
 
+// lfsEndpoint returns the default Git LFS endpoint of a git remote URL.
+func lfsEndpoint(gitURL string) string {
+	gitURL = strings.TrimSuffix(gitURL, "/")
+	if !strings.HasSuffix(gitURL, ".git") {
+		gitURL += ".git"
+	}
+	return gitURL + "/info/lfs"
+}
+
+func newCredentials(token, gitURL string) command.Credentials {
+	return command.Credentials{Username: "git-importer", Password: token, URL: gitURL}
+}
+
 func (p *nativeGitPusher) push(ctx context.Context, repo *harness.Repository, gitPath, remoteName string) error {
 	output, err := command.RunGitCommandWithAuth(ctx, gitPath,
-		command.Credentials{Username: "git-importer", Password: p.params.token},
+		newCredentials(p.params.token, repo.GitURL),
 		"push", remoteName,
 		"refs/heads/*:refs/heads/*",
 		"refs/tags/*:refs/tags/*",

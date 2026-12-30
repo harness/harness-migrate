@@ -618,7 +618,7 @@ func (m *Importer) pushPRReferencesOnly(
 
 		refSpec := ref + ":" + ref
 		output, err = command.RunGitCommandWithAuth(ctx, gitPath,
-			command.Credentials{Username: "git-importer", Password: m.HarnessToken},
+			newCredentials(m.HarnessToken, gitURL),
 			"push", remoteName, refSpec)
 		if err != nil {
 			errorMsg := fmt.Sprintf("failed to push %s: %v, output: %s", ref, err, string(output))

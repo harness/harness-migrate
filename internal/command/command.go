@@ -19,6 +19,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"net/url"
 	"os"
 	"os/exec"
 	"regexp"
@@ -28,13 +29,17 @@ import (
 const (
 	MinVersionGit    = 2.45
 	MinVersionGitLFS = 3.5
+
+	// credHelper answers with the credentials passed through the environment of the git process.
+	credHelper = "!f() { echo username=$GIT_USER; echo password=$GIT_PASS; }; f"
 )
 
 var (
-	ErrGitNotInstalled     = errors.New("git is not installed")
-	ErrGitLFSNotInstalled  = errors.New("git-lfs is not installed")
-	ErrGitVersionTooOld    = fmt.Errorf("git version must be %.2f or higher", MinVersionGit)
-	ErrGitLFSVersionTooOld = fmt.Errorf("git-lfs version must be %.2f or higher", MinVersionGitLFS)
+	ErrGitNotInstalled      = errors.New("git is not installed")
+	ErrGitLFSNotInstalled   = errors.New("git-lfs is not installed")
+	ErrGitVersionTooOld     = fmt.Errorf("git version must be %.2f or higher", MinVersionGit)
+	ErrGitLFSVersionTooOld  = fmt.Errorf("git-lfs version must be %.2f or higher", MinVersionGitLFS)
+	ErrInvalidCredentialURL = errors.New("credentials require a valid http(s) remote URL to be scoped to")
 
 	// handles both "git version 2.45.1" and "git-lfs/3.6.1"
 	versionRegex = regexp.MustCompile(`(?:version\s+|/)((?:\d+\.){1,2}\d+)`)
@@ -43,6 +48,10 @@ var (
 type Credentials struct {
 	Username string
 	Password string
+	// URL is the remote the credentials are meant for. The credentials are only ever offered to
+	// the scheme and host of this URL, never to any other host git (or git-lfs) may talk to,
+	// for example one named by a .lfsconfig committed in the repository.
+	URL string
 }
 
 // extractVersion extracts major and minor version numbers
@@ -123,17 +132,47 @@ func checkGitLFSInstallation() error {
 	return nil
 }
 
-func RunGitCommandWithAuth(ctx context.Context, dir string, auth Credentials, args ...string) ([]byte, error) {
-	gitEnv := append(os.Environ(), []string{
+// credentialScope returns the "<scheme>://<host[:port]>" part of rawURL which is used to scope the credential helper.
+func credentialScope(rawURL string) (string, error) {
+	u, err := url.Parse(rawURL)
+	if err != nil || (u.Scheme != "http" && u.Scheme != "https") || u.Host == "" {
+		return "", fmt.Errorf("%w: %q", ErrInvalidCredentialURL, rawURL)
+	}
+
+	return u.Scheme + "://" + u.Host, nil
+}
+
+// authGitArgs returns the git arguments that install a credential helper answering only for the
+// host of auth.URL. The empty credential.helper resets any helper configured in the repository
+// itself, so no other helper gets to see (or be sent via "approve") the credentials.
+func authGitArgs(auth Credentials) ([]string, error) {
+	scope, err := credentialScope(auth.URL)
+	if err != nil {
+		return nil, err
+	}
+
+	return []string{
+		"-c", "credential.helper=",
+		"-c", fmt.Sprintf("credential.%s.helper=%s", scope, credHelper),
+	}, nil
+}
+
+func authGitEnv(auth Credentials) []string {
+	return append(os.Environ(), []string{
 		"GIT_TERMINAL_PROMPT=0",
 		"GIT_CONFIG_NOSYSTEM=1",       // ignore system config
 		"GIT_CONFIG_GLOBAL=/dev/null", // ignore global config
 		fmt.Sprintf("GIT_USER=%s", auth.Username),
 		fmt.Sprintf("GIT_PASS=%s", auth.Password),
 	}...)
+}
 
-	credHelper := "credential.helper=!f() { echo username=$GIT_USER; echo password=$GIT_PASS; }; f"
-	args = append([]string{"-c", credHelper}, args...)
+func RunGitCommandWithAuth(ctx context.Context, dir string, auth Credentials, args ...string) ([]byte, error) {
+	authArgs, err := authGitArgs(auth)
+	if err != nil {
+		return nil, err
+	}
+	args = append(authArgs, args...)
 
 	defer func() {
 		cmd := exec.CommandContext(ctx, "git", "config", "--local", "--unset-all", "credential.helper")
@@ -141,7 +180,7 @@ func RunGitCommandWithAuth(ctx context.Context, dir string, auth Credentials, ar
 		cmd.Run()
 	}()
 
-	return RunGitCommand(ctx, dir, gitEnv, args...)
+	return RunGitCommand(ctx, dir, authGitEnv(auth), args...)
 }
 
 func RunGitCommand(ctx context.Context, dir string, env []string, args ...string) ([]byte, error) {

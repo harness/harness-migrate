@@ -86,8 +86,11 @@ func ZipFolder(source, destination string) error {
 // Unzip extracts the zip archive src into dest.
 //
 // The archive is treated as untrusted: entries whose names would resolve outside of dest
-// (absolute paths, "..", etc.) are rejected, and the permission bits stored in the archive
-// are ignored so an entry cannot create an executable file or an overly permissive directory.
+// (absolute paths, "..", etc.) are rejected, and so are entries that would be written through a
+// symlink already present under dest. The permission bits stored in the archive are ignored so an
+// entry cannot create an executable file or an overly permissive directory. Entries that are
+// neither regular files nor directories (symlinks, devices) are skipped: they cannot be safely
+// materialized, and archives created by ZipFolder never contain them.
 func Unzip(src string, dest string) error {
 	r, err := zip.OpenReader(src)
 	if err != nil {
@@ -111,13 +114,17 @@ func extractZipEntry(f *zip.File, dest string) error {
 
 	path := filepath.Join(dest, f.Name)
 
+	if err := rejectSymlinksUnder(dest, f.Name); err != nil {
+		return err
+	}
+
 	if f.FileInfo().IsDir() {
 		return os.MkdirAll(path, extractedDirMode)
 	}
 
 	// only regular files are extracted, links and special files could be used to escape dest
 	if !f.Mode().IsRegular() {
-		return fmt.Errorf("unsupported file type %s in archive: %q", f.Mode().Type(), f.Name)
+		return nil
 	}
 
 	if err := os.MkdirAll(filepath.Dir(path), extractedDirMode); err != nil {
@@ -141,4 +148,26 @@ func extractZipEntry(f *zip.File, dest string) error {
 	}
 
 	return outFile.Close()
+}
+
+// rejectSymlinksUnder returns an error if any existing component of dest/name, including the last,
+// is a symlink. filepath.IsLocal is purely lexical, so without this an entry could be written through
+// a symlink that already exists in a pre-populated dest (e.g. when extracting next to the archive).
+func rejectSymlinksUnder(dest, name string) error {
+	cur := dest
+	for _, part := range strings.Split(filepath.ToSlash(filepath.Clean(name)), "/") {
+		cur = filepath.Join(cur, part)
+		fi, err := os.Lstat(cur)
+		if os.IsNotExist(err) {
+			return nil // the rest does not exist yet, and is created by us as regular dirs/files
+		}
+		if err != nil {
+			return err
+		}
+		if fi.Mode()&os.ModeSymlink != 0 {
+			return fmt.Errorf("refusing to extract %q through existing symlink %q", name, cur)
+		}
+	}
+
+	return nil
 }

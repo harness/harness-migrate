@@ -123,16 +123,60 @@ func TestUnzipRejectsPathTraversal(t *testing.T) {
 	}
 }
 
-func TestUnzipRejectsSymlinks(t *testing.T) {
+func TestUnzipSkipsSymlinkEntries(t *testing.T) {
 	root := t.TempDir()
 	archive := filepath.Join(root, "link.zip")
 	dest := filepath.Join(root, "dest")
 
 	writeTestZip(t, archive, []zipEntry{
 		{name: "link", body: "/etc", mode: os.ModeSymlink | 0o777},
+		{name: "regular.txt", body: "ok", mode: 0o644},
 	})
 
-	if err := Unzip(archive, dest); err == nil {
-		t.Fatal("expected error for symlink entry")
+	if err := Unzip(archive, dest); err != nil {
+		t.Fatalf("unexpected error: %v", err)
+	}
+
+	if _, err := os.Lstat(filepath.Join(dest, "link")); !os.IsNotExist(err) {
+		t.Errorf("symlink entry must not be extracted, Lstat err = %v", err)
+	}
+	if _, err := os.Stat(filepath.Join(dest, "regular.txt")); err != nil {
+		t.Errorf("regular entry must still be extracted: %v", err)
+	}
+}
+
+func TestUnzipRejectsWritingThroughExistingSymlink(t *testing.T) {
+	root := t.TempDir()
+	outside := filepath.Join(root, "outside")
+	dest := filepath.Join(root, "dest")
+	for _, d := range []string{outside, dest} {
+		if err := os.MkdirAll(d, 0o755); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if err := os.Symlink(outside, filepath.Join(dest, "x")); err != nil {
+		t.Skipf("symlinks not supported: %v", err)
+	}
+	if err := os.WriteFile(filepath.Join(outside, "victim"), []byte("original"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Symlink(filepath.Join(outside, "victim"), filepath.Join(dest, "y")); err != nil {
+		t.Fatal(err)
+	}
+
+	for _, name := range []string{"x/cron.d/job", "x/new.txt", "y"} {
+		archive := filepath.Join(root, "t.zip")
+		writeTestZip(t, archive, []zipEntry{{name: name, body: "pwned", mode: 0o644}})
+
+		if err := Unzip(archive, dest); err == nil {
+			t.Errorf("expected error for entry %q", name)
+		}
+	}
+
+	if entries, _ := os.ReadDir(outside); len(entries) != 1 {
+		t.Errorf("files were created outside of dest: %v", entries)
+	}
+	if got, _ := os.ReadFile(filepath.Join(outside, "victim")); string(got) != "original" {
+		t.Errorf("file outside of dest was overwritten: %q", got)
 	}
 }

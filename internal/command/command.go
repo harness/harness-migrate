@@ -144,7 +144,19 @@ func RunGitCommandWithAuth(ctx context.Context, dir string, auth Credentials, ar
 	return RunGitCommand(ctx, dir, gitEnv, args...)
 }
 
+// untrustedRepoConfig neutralizes repository-local configuration that makes git execute programs.
+// The repositories we operate on come from import archives, so their hooks and config are untrusted
+// and, for credentialed commands, would run with the operator's Harness token in their environment.
+// Options passed with -c take precedence over the repository's own config file.
+var untrustedRepoConfig = []string{
+	"-c", "core.hooksPath=/dev/null", // do not run hooks (pre-push, etc.), including the ones in <git dir>/hooks
+	"-c", "core.fsmonitor=false", // fsmonitor is a program started by many commands
+}
+
+// RunGitCommand runs git in dir. Hooks and other program-executing configuration found in the
+// repository are disabled, see untrustedRepoConfig.
 func RunGitCommand(ctx context.Context, dir string, env []string, args ...string) ([]byte, error) {
+	args = append(append([]string{}, untrustedRepoConfig...), args...)
 	cmd := exec.CommandContext(ctx, "git", args...)
 	cmd.Dir = dir
 	cmd.Env = append(os.Environ(), env...)

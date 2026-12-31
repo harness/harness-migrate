@@ -592,6 +592,11 @@ func (m *Importer) pushPRReferencesOnly(
 ) error {
 	const remoteName = "harnessRemote"
 
+	// the repository comes from an archive: drop its config and hooks before running git with the token
+	if err := command.ResetUntrustedGitDir(gitPath); err != nil {
+		return err
+	}
+
 	output, err := command.RunGitCommand(ctx, gitPath, []string{}, "remote", "add", remoteName, gitURL)
 	if err != nil {
 		output, err = command.RunGitCommand(ctx, gitPath, []string{}, "remote", "set-url", remoteName, gitURL)

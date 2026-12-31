@@ -61,6 +61,12 @@ func (m *Importer) Push(
 	gitPath := filepath.Join(repoPath, types.GitDir)
 	const remoteName = "harnessRemote"
 
+	// the repository comes from an archive: drop its config and hooks before running git with the token
+	if err := command.ResetUntrustedGitDir(gitPath); err != nil {
+		tracer.Stop(common.ErrGitRemoteAdd, err, "")
+		return err
+	}
+
 	output, err := command.RunGitCommand(ctx, gitPath, []string{}, "remote", "add", remoteName, repo.GitURL)
 	if err != nil {
 		tracer.Stop(common.ErrGitRemoteAdd, err, string(output))

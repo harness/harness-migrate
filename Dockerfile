@@ -52,8 +52,9 @@ RUN adduser -D -u 1001 harness-migrate && \
 # switch to non-root user
 USER harness-migrate
 
-# add harness-migrate to PATH
-ENV PATH="/app:${PATH}"
+# add harness-migrate to PATH. /app is writable by the runtime user, so it must come last:
+# otherwise a file planted there (e.g. /app/git) would shadow system binaries.
+ENV PATH="${PATH}:/app"
 
 # set the entrypoint
 ENTRYPOINT ["/bin/bash"]

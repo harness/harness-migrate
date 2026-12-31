@@ -5,7 +5,9 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"net/url"
 	"path/filepath"
+	"strings"
 
 	"github.com/go-git/go-git/v6"
 	"github.com/go-git/go-git/v6/config"
@@ -112,9 +114,23 @@ func (m *Importer) handleLFSPush(
 		return nil
 	}
 
-	output, err := command.RunGitCommandWithAuth(ctx, gitPath,
-		command.Credentials{Username: "git-importer", Password: m.HarnessToken},
-		"lfs", "push", "--all", remoteName, repo.DefaultBranch)
+	// Pin the LFS endpoint to the Harness repository. Otherwise git-lfs resolves it from the
+	// repository's own configuration, including a .lfsconfig committed by a repository contributor.
+	lfsURL, err := lfsEndpoint(repo.GitURL)
+	if err != nil {
+		return fmt.Errorf("failed to determine the LFS endpoint of %q: %w", repo.GitURL, err)
+	}
+	args := []string{
+		// never start a transfer agent configured in the repository, it would run with the token in its environment
+		"-c", "lfs.standalonetransferagent=",
+		"-c", "lfs.url=" + lfsURL,
+		"-c", "lfs.pushurl=" + lfsURL,
+		"-c", fmt.Sprintf("remote.%s.lfsurl=%s", remoteName, lfsURL),
+		"-c", fmt.Sprintf("remote.%s.lfspushurl=%s", remoteName, lfsURL),
+		"lfs", "push", "--all", remoteName, repo.DefaultBranch,
+	}
+
+	output, err := command.RunGitCommandWithAuth(ctx, gitPath, newCredentials(m.HarnessToken, repo.GitURL), args...)
 	if err != nil {
 		tracer.LogError(common.ErrGitLFSPush, err, string(output))
 		return fmt.Errorf("failed to push LFS objects to %q: %w", repo.GitURL, err)
@@ -123,9 +139,32 @@ func (m *Importer) handleLFSPush(
 	return nil
 }
 
+// lfsEndpoint returns the default Git LFS endpoint of a git remote URL, which is the remote URL
+// (with ".git" appended if missing) followed by "/info/lfs".
+func lfsEndpoint(gitURL string) (string, error) {
+	u, err := url.Parse(gitURL)
+	if err != nil || (u.Scheme != "http" && u.Scheme != "https") || u.Host == "" {
+		return "", fmt.Errorf("not a valid http(s) URL: %q", gitURL)
+	}
+
+	u.RawQuery, u.Fragment, u.RawFragment, u.User = "", "", "", nil
+	u.Path = strings.TrimSuffix(u.Path, "/")
+	u.RawPath = ""
+	if !strings.HasSuffix(u.Path, ".git") {
+		u.Path += ".git"
+	}
+	u.Path += "/info/lfs"
+
+	return u.String(), nil
+}
+
+func newCredentials(token, gitURL string) command.Credentials {
+	return command.Credentials{Username: "git-importer", Password: token, URL: gitURL}
+}
+
 func (p *nativeGitPusher) push(ctx context.Context, repo *harness.Repository, gitPath, remoteName string) error {
 	output, err := command.RunGitCommandWithAuth(ctx, gitPath,
-		command.Credentials{Username: "git-importer", Password: p.params.token},
+		newCredentials(p.params.token, repo.GitURL),
 		"push", remoteName,
 		"refs/heads/*:refs/heads/*",
 		"refs/tags/*:refs/tags/*",

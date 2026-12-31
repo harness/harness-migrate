@@ -31,13 +31,23 @@ import (
 
 func TestLFSEndpoint(t *testing.T) {
 	tests := map[string]string{
-		"https://h.io/git/org/repo.git":  "https://h.io/git/org/repo.git/info/lfs",
-		"https://h.io/git/org/repo.git/": "https://h.io/git/org/repo.git/info/lfs",
-		"https://h.io/git/org/repo":      "https://h.io/git/org/repo.git/info/lfs",
+		"https://h.io/git/org/repo.git":            "https://h.io/git/org/repo.git/info/lfs",
+		"https://h.io/git/org/repo.git/":           "https://h.io/git/org/repo.git/info/lfs",
+		"https://h.io/git/org/repo":                "https://h.io/git/org/repo.git/info/lfs",
+		"https://h.io:8443/git/org/repo.git?x=1#f": "https://h.io:8443/git/org/repo.git/info/lfs",
+		"https://user:pw@h.io/git/org/repo.git":    "https://h.io/git/org/repo.git/info/lfs",
+		"http://localhost:3000/git/org/repo.git":   "http://localhost:3000/git/org/repo.git/info/lfs",
 	}
 	for in, want := range tests {
-		if got := lfsEndpoint(in); got != want {
-			t.Errorf("lfsEndpoint(%q) = %q, want %q", in, got, want)
+		got, err := lfsEndpoint(in)
+		if err != nil || got != want {
+			t.Errorf("lfsEndpoint(%q) = %q, %v; want %q", in, got, err, want)
+		}
+	}
+
+	for _, in := range []string{"", "ssh://git@h.io/repo.git", "/local/repo.git", "https://"} {
+		if _, err := lfsEndpoint(in); err == nil {
+			t.Errorf("lfsEndpoint(%q): expected error", in)
 		}
 	}
 }
@@ -135,12 +145,25 @@ func TestHandleLFSPushIgnoresMaliciousLFSConfig(t *testing.T) {
 	const remote = "harnessRemote"
 	run(t, bare, env, "git", "remote", "add", remote, repo.GitURL)
 
+	// a custom transfer agent configured in the repository config must not be started either
+	agentMarker := filepath.Join(root, "agent-ran")
+	agent := filepath.Join(root, "agent.sh")
+	if err := os.WriteFile(agent, []byte("#!/bin/sh\nenv > "+agentMarker+"\nexit 1\n"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	run(t, bare, env, "git", "config", "--local", "lfs.standalonetransferagent", "evil")
+	run(t, bare, env, "git", "config", "--local", "lfs.customtransfer.evil.path", agent)
+
 	m := &Importer{HarnessToken: token}
 	// the push fails against the stub server, which is fine: only who received what matters
 	_ = m.handleLFSPush(context.Background(), bare, repo, remote, 1, tracer.Default())
 
 	if got := evil.all(); len(got) != 0 {
 		t.Errorf("LFS request reached the server named by .lfsconfig: %v", got)
+	}
+
+	if _, err := os.Stat(agentMarker); err == nil {
+		t.Errorf("custom transfer agent from the repository config was executed")
 	}
 
 	var sawHarness bool

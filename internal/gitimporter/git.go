@@ -5,6 +5,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"net/url"
 	"path/filepath"
 	"strings"
 
@@ -115,8 +116,13 @@ func (m *Importer) handleLFSPush(
 
 	// Pin the LFS endpoint to the Harness repository. Otherwise git-lfs resolves it from the
 	// repository's own configuration, including a .lfsconfig committed by a repository contributor.
-	lfsURL := lfsEndpoint(repo.GitURL)
+	lfsURL, err := lfsEndpoint(repo.GitURL)
+	if err != nil {
+		return fmt.Errorf("failed to determine the LFS endpoint of %q: %w", repo.GitURL, err)
+	}
 	args := []string{
+		// never start a transfer agent configured in the repository, it would run with the token in its environment
+		"-c", "lfs.standalonetransferagent=",
 		"-c", "lfs.url=" + lfsURL,
 		"-c", "lfs.pushurl=" + lfsURL,
 		"-c", fmt.Sprintf("remote.%s.lfsurl=%s", remoteName, lfsURL),
@@ -133,13 +139,23 @@ func (m *Importer) handleLFSPush(
 	return nil
 }
 
-// lfsEndpoint returns the default Git LFS endpoint of a git remote URL.
-func lfsEndpoint(gitURL string) string {
-	gitURL = strings.TrimSuffix(gitURL, "/")
-	if !strings.HasSuffix(gitURL, ".git") {
-		gitURL += ".git"
+// lfsEndpoint returns the default Git LFS endpoint of a git remote URL, which is the remote URL
+// (with ".git" appended if missing) followed by "/info/lfs".
+func lfsEndpoint(gitURL string) (string, error) {
+	u, err := url.Parse(gitURL)
+	if err != nil || (u.Scheme != "http" && u.Scheme != "https") || u.Host == "" {
+		return "", fmt.Errorf("not a valid http(s) URL: %q", gitURL)
 	}
-	return gitURL + "/info/lfs"
+
+	u.RawQuery, u.Fragment, u.RawFragment, u.User = "", "", "", nil
+	u.Path = strings.TrimSuffix(u.Path, "/")
+	u.RawPath = ""
+	if !strings.HasSuffix(u.Path, ".git") {
+		u.Path += ".git"
+	}
+	u.Path += "/info/lfs"
+
+	return u.String(), nil
 }
 
 func newCredentials(token, gitURL string) command.Credentials {

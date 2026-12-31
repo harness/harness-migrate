@@ -174,12 +174,7 @@ func RunGitCommandWithAuth(ctx context.Context, dir string, auth Credentials, ar
 	}
 	args = append(authArgs, args...)
 
-	defer func() {
-		cmd := exec.CommandContext(ctx, "git", "config", "--local", "--unset-all", "credential.helper")
-		cmd.Dir = dir
-		cmd.Run()
-	}()
-
+	// the helper is passed with -c and never written to the repository config, there is nothing to clean up
 	return RunGitCommand(ctx, dir, authGitEnv(auth), args...)
 }
 
